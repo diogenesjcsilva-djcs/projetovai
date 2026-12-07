@@ -40,7 +40,7 @@ export class AuthService {
     await this.applyRateLimit(`otp:phone:${this.digest(dto.phone)}`, 3, 15 * 60);
     await this.applyRateLimit(`otp:ip:${this.digest(requestIp)}`, 10, 15 * 60);
 
-    const testCode = this.getStagingOtpCode();
+    const testCode = this.getStagingOtpCode(dto.phone);
     const code = testCode ?? randomInt(0, 1_000_000).toString().padStart(6, '0');
     const codeHash = this.otpHash(dto.phone, code, otpSecret);
     const client = await this.postgres.connect();
@@ -217,10 +217,18 @@ export class AuthService {
     return { success: true };
   }
 
-  private getStagingOtpCode(): string | undefined {
+  private getStagingOtpCode(phone: string): string | undefined {
     const isStaging = this.config.get<string>('APP_ENV') === 'staging';
     const enabled = this.config.get<string>('AUTH_OTP_TEST_MODE') === 'true';
     if (!isStaging || !enabled) return undefined;
+
+    const allowedPhones = (this.config.get<string>('AUTH_OTP_TEST_PHONES') ?? '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (!allowedPhones.includes(phone)) {
+      throw new ForbiddenException('Telefone não autorizado para OTP de teste');
+    }
 
     const code = this.config.get<string>('AUTH_OTP_TEST_CODE');
     if (!code || !/^[0-9]{6}$/.test(code)) {
