@@ -32,6 +32,7 @@ describe('AuthService security defaults', () => {
       APP_ENV: 'staging',
       AUTH_OTP_TEST_MODE: 'true',
       AUTH_OTP_TEST_CODE: code,
+      AUTH_OTP_TEST_PHONES: '+5511999999999',
       AUTH_OTP_HMAC_SECRET: 'a'.repeat(64),
     };
     const config = { get: jest.fn((key: string) => values[key]) } as unknown as ConfigService;
@@ -57,6 +58,31 @@ describe('AuthService security defaults', () => {
     );
     expect(smsGateway.sendOtp).not.toHaveBeenCalled();
     expect(client.release).toHaveBeenCalled();
+  });
+
+
+  it('rejects phones not explicitly allowlisted for staging test OTP', async () => {
+    const values: Record<string, string> = {
+      APP_ENV: 'staging',
+      AUTH_OTP_TEST_MODE: 'true',
+      AUTH_OTP_TEST_CODE: '739251',
+      AUTH_OTP_TEST_PHONES: '+5511888888888',
+      AUTH_OTP_HMAC_SECRET: 'a'.repeat(64),
+    };
+    const config = { get: jest.fn((key: string) => values[key]) } as unknown as ConfigService;
+    const client = { query: jest.fn().mockResolvedValue({ rows: [] }), release: jest.fn() };
+    const db = { connect: jest.fn().mockResolvedValue(client) } as unknown as Pool;
+    const rateLimiter = { incr: jest.fn().mockResolvedValue(1), expire: jest.fn() } as unknown as Redis;
+    const smsGateway = { sendOtp: jest.fn() } as unknown as SmsGateway;
+    const service = new AuthService(db, rateLimiter, config, smsGateway);
+
+    await expect(service.requestOtp(
+      { phone: '+5511999999999', role: 'passenger' },
+      '127.0.0.1',
+    )).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(db.connect).not.toHaveBeenCalled();
+    expect(smsGateway.sendOtp).not.toHaveBeenCalled();
   });
 
   it('does not enable the test code when APP_ENV is production, even if the flag is set', async () => {
@@ -88,6 +114,7 @@ describe('AuthService security defaults', () => {
       APP_ENV: 'staging',
       AUTH_OTP_TEST_MODE: 'true',
       AUTH_OTP_TEST_CODE: '123',
+      AUTH_OTP_TEST_PHONES: '+5511999999999',
       AUTH_OTP_HMAC_SECRET: 'a'.repeat(64),
     };
     const config = { get: jest.fn((key: string) => values[key]) } as unknown as ConfigService;
