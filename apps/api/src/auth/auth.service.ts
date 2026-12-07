@@ -18,6 +18,7 @@ import { SmsGateway } from './sms.gateway';
 
 type Role = 'passenger' | 'driver';
 type UserRow = { id: string; role: Role; status: string; display_name: string | null };
+type OtpRequestResult = { message: string; delivery?: 'test'; testCode?: string };
 
 @Injectable()
 export class AuthService {
@@ -30,7 +31,7 @@ export class AuthService {
     private readonly sms: SmsGateway,
   ) {}
 
-  async requestOtp(dto: RequestOtpDto, requestIp: string): Promise<{ message: string }> {
+  async requestOtp(dto: RequestOtpDto, requestIp: string): Promise<OtpRequestResult> {
     const otpSecret = this.config.get<string>('AUTH_OTP_HMAC_SECRET');
     if (!otpSecret || otpSecret.length < 32) {
       throw new ForbiddenException('Autenticação ainda não configurada');
@@ -39,7 +40,8 @@ export class AuthService {
     await this.applyRateLimit(`otp:phone:${this.digest(dto.phone)}`, 3, 15 * 60);
     await this.applyRateLimit(`otp:ip:${this.digest(requestIp)}`, 10, 15 * 60);
 
-    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const testCode = this.getStagingOtpCode();
+    const code = testCode ?? randomInt(0, 1_000_000).toString().padStart(6, '0');
     const codeHash = this.otpHash(dto.phone, code, otpSecret);
     const client = await this.postgres.connect();
     try {
@@ -61,6 +63,15 @@ export class AuthService {
       throw error;
     } finally {
       client.release();
+    }
+
+    if (testCode) {
+      this.logger.warn('otp_test_mode_active environment=staging');
+      return {
+        message: 'Código de teste gerado para staging. Nenhum SMS foi enviado.',
+        delivery: 'test',
+        testCode,
+      };
     }
 
     await this.sms.sendOtp(dto.phone, code);
@@ -204,6 +215,18 @@ export class AuthService {
       [this.digest(refreshToken)],
     );
     return { success: true };
+  }
+
+  private getStagingOtpCode(): string | undefined {
+    const isStaging = this.config.get<string>('APP_ENV') === 'staging';
+    const enabled = this.config.get<string>('AUTH_OTP_TEST_MODE') === 'true';
+    if (!isStaging || !enabled) return undefined;
+
+    const code = this.config.get<string>('AUTH_OTP_TEST_CODE');
+    if (!code || !/^[0-9]{6}$/.test(code)) {
+      throw new ForbiddenException('Código de teste de OTP não configurado corretamente');
+    }
+    return code;
   }
 
   private async createSession(
